@@ -9,6 +9,7 @@ from urllib.parse import quote
 import aiohttp
 
 from alligator.database import DatabaseAccessMixin
+from alligator.log import get_logger
 from alligator.mongo import MongoCache, MongoWrapper
 from alligator.types import LiteralsData, ObjectsData
 
@@ -55,6 +56,7 @@ class CandidateFetcher(DatabaseAccessMixin):
         self.input_collection = kwargs.get("input_collection", "input_data")
         self.cache_collection = kwargs.get("cache_collection", "candidate_cache")
         self.mongo_wrapper = MongoWrapper(self._mongo_uri, self._db_name)
+        self.logger = get_logger("fetchers.entity")
         self.use_cache = use_cache
         if self.use_cache:
             self.cache = MongoCache(self._mongo_uri, self._db_name, self.cache_collection)
@@ -126,6 +128,12 @@ class CandidateFetcher(DatabaseAccessMixin):
                 async with self.session.get(url) as response:
                     response.raise_for_status()
                     fetched_candidates = await response.json()
+                    self.logger.info(
+                        "Entity retrieval for %r returned %d candidate(s): %s",
+                        entity_name,
+                        len(fetched_candidates),
+                        fetched_candidates,
+                    )
                     if "zeeuws" in encoded_entity_name:
                         print(f"fetched candidates {fetched_candidates}")
                     # Filter candidates by NER type when requested. Materialize to list
@@ -276,6 +284,7 @@ class ObjectFetcher(DatabaseAccessMixin):
         self.cache_collection = kwargs.get("cache_collection", "object_cache")
         self.mongo_wrapper = MongoWrapper(self._mongo_uri, self._db_name)
         self.cache = MongoCache(self._mongo_uri, self._db_name, self.cache_collection)
+        self.logger = get_logger("fetchers.object")
 
     def get_object_cache(self):
         return self.cache
@@ -324,6 +333,11 @@ class ObjectFetcher(DatabaseAccessMixin):
                         cache.put(entity_id, objects_data)
                         results[entity_id] = objects_data
 
+                    self.logger.info(
+                        "Object retrieval for %d entit(y/ies) returned: %s",
+                        len(to_fetch),
+                        data,
+                    )
                     return results
 
             except Exception:
@@ -355,6 +369,7 @@ class LiteralFetcher(DatabaseAccessMixin):
         self.cache_collection = kwargs.get("cache_collection", "literal_cache")
         self.mongo_wrapper = MongoWrapper(self._mongo_uri, self._db_name)
         self.cache = MongoCache(self._mongo_uri, self._db_name, self.cache_collection)
+        self.logger = get_logger("fetchers.literal")
 
     def get_literal_cache(self):
         return self.cache
@@ -403,6 +418,11 @@ class LiteralFetcher(DatabaseAccessMixin):
                         cache.put(entity_id, literals_data)
                         results[entity_id] = literals_data
 
+                    self.logger.info(
+                        "Literal retrieval for %d entit(y/ies) returned: %s",
+                        len(to_fetch),
+                        data,
+                    )
                     return results
 
             except Exception:

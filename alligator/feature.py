@@ -76,6 +76,7 @@ class Feature(DatabaseAccessMixin):
         safe_row = row if row is not None else ""
         safe_row = clean_str(safe_row)
 
+        per_candidate_features: List[Dict[str, Any]] = []
         for candidate in candidates:
             # Retrieve original values, which might be None.
             candidate_name: Optional[str] = candidate.name
@@ -107,7 +108,24 @@ class Feature(DatabaseAccessMixin):
             features["desc"] = desc
             features["descNgram"] = descNgram
 
-            # Preserve the original candidate values, even if they are None
+            per_candidate_features.append(features)
+
+        # es_score and popularity come straight from the retrieval service, which can
+        # return them on wildly different absolute scales across deployments (e.g.
+        # es_score in the teens/twenties instead of ~0-1 like every other feature the
+        # model was trained on). Feeding an out-of-distribution scale directly into the
+        # model saturates its output near 1.0 for nearly every candidate. Rescale both
+        # to [0, 1] relative to this cell's own candidate pool, matching the range every
+        # other feature here already has.
+        for key in ("es_score", "popularity"):
+            values = [f[key] for f in per_candidate_features]
+            max_value = max(values) if values else 0.0
+            if max_value > 0:
+                for f in per_candidate_features:
+                    f[key] = f[key] / max_value
+
+        # Preserve the original candidate values, even if they are None
+        for candidate, features in zip(candidates, per_candidate_features):
             candidate.features = features
 
     def compute_global_frequencies(

@@ -229,14 +229,19 @@ class MLWorker(DatabaseAccessMixin):
                 for c_idx, scr in cdict.items():
                     col_cands[c_idx]["score"] = scr
 
-                # Normalize scores per cell using relative-to-max:
-                #   norm_score = raw_score / max_raw_score
-                # Top candidate always gets 1.0; others are proportional.
-                # MATCH_THRESHOLD on norm_score means "accept if >= X% as confident as the best".
+                # "score" stays the model's actual predicted confidence (raw_score) so
+                # displayed scores reflect real match quality. Previously this was
+                # overwritten with raw_score / max_raw_score, which mathematically forces
+                # the winning candidate of every single cell to show exactly 1.0 regardless
+                # of whether the model was 99% or 11% confident — that's the "all scores
+                # are 1" bug. "score_relative" keeps that top-relative signal available for
+                # anything that wants "how much better is #1 than #2", without corrupting
+                # the absolute confidence used for display and matching.
                 # RAW_MIN_CONFIDENCE guards against matching when the whole cell is uncertain.
                 raw_scores = [c.get("score", 0.0) for c in col_cands]
                 for c, s in zip(col_cands, raw_scores):
                     c["raw_score"] = s
+                    c["score"] = s
 
                 try:
                     RAW_MIN_CONFIDENCE = float(os.environ.get("RAW_MIN_CONFIDENCE", "0.1"))
@@ -244,36 +249,20 @@ class MLWorker(DatabaseAccessMixin):
                     RAW_MIN_CONFIDENCE = 0.1
 
                 max_raw = max(raw_scores) if raw_scores else 0.0
+                low_confidence_cell = max_raw < RAW_MIN_CONFIDENCE
                 if max_raw > 0:
-                    norms = [s / max_raw for s in raw_scores]
+                    relatives = [s / max_raw for s in raw_scores]
                 else:
-                    norms = [0.0] * len(raw_scores)
+                    relatives = [0.0] * len(raw_scores)
 
-                # If the cell's best raw score is below the confidence floor,
-                # treat all normalized scores as 0 (no confident match available).
-                if max_raw < RAW_MIN_CONFIDENCE:
-                    norms = [0.0] * len(norms)
-
-                for c, n in zip(col_cands, norms):
-                    c["score"] = n
-                    c["score_norm"] = n
+                for c, rel in zip(col_cands, relatives):
+                    c["score_relative"] = 0.0 if low_confidence_cell else rel
 
                 sorted_cands = sorted(col_cands, key=lambda x: x.get("score", 0.0), reverse=True)
                 if self.stage == "rerank":
-                    # Prefer candidates with a non-zero score, but if ALL scores are 0
-                    # (e.g. cell confidence below RAW_MIN_CONFIDENCE) still keep the top N
-                    # so the response always includes candidates (marked as non-matching).
-                    non_zero_sorted = [c for c in sorted_cands if c.get("score", 0.0) != 0]
-                    if non_zero_sorted:
-                        candidate_pool = non_zero_sorted
-                    else:
-                        # Restore original raw scores so the returned candidates have
-                        # meaningful scores instead of all-zeros.
-                        for c in sorted_cands:
-                            c["score"] = c.get("raw_score", 0.0)
-                        candidate_pool = sorted(
-                            sorted_cands, key=lambda x: x.get("score", 0.0), reverse=True
-                        )
+                    # Below the confidence floor, still keep the top N so the response
+                    # always includes candidates (marked as non-matching) instead of none.
+                    candidate_pool = sorted_cands
                     if self.max_candidates_in_result > 0:
                         cands_to_save = candidate_pool[: self.max_candidates_in_result]
                     else:
