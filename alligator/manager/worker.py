@@ -87,6 +87,8 @@ class WorkerManager(DatabaseAccessMixin):
             object_fetcher,
             literal_fetcher,
             self.config.retrieval.max_candidates_in_result,
+            fuzzy_retry=self.config.retrieval.fuzzy_retry,
+            column_type_retrieval=self.config.retrieval.column_type_retrieval,
             column_types=self.config.data.column_types,
             db_name=db_name,
             mongo_uri=mongo_uri,

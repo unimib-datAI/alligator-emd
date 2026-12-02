@@ -106,8 +106,6 @@ class CandidateFetcher(DatabaseAccessMixin):
         This used to be Alligator._fetch_candidates. Logic unchanged.
         """
         encoded_entity_name = quote(entity_name)
-        if "zeeuws" in encoded_entity_name:
-            print(f"entity name {encoded_entity_name} - kind {kind} - types {ner_type}")
         url = (
             f"{self.endpoint}?name={encoded_entity_name}"
             f"&limit={self.num_candidates}&fuzzy={fuzzy}"
@@ -129,13 +127,12 @@ class CandidateFetcher(DatabaseAccessMixin):
                     response.raise_for_status()
                     fetched_candidates = await response.json()
                     self.logger.info(
-                        "Entity retrieval for %r returned %d candidate(s): %s",
+                        "Entity retrieval for %r: %d candidate(s), top: %s",
                         entity_name,
                         len(fetched_candidates),
-                        fetched_candidates,
+                        [c.get("id") for c in fetched_candidates[:3]],
                     )
-                    if "zeeuws" in encoded_entity_name:
-                        print(f"fetched candidates {fetched_candidates}")
+                    self.logger.debug("Entity candidates for %r: %s", entity_name, fetched_candidates)
                     # Filter candidates by NER type when requested. Materialize to list
                     # so we can call len() and modify it safely.
                     if ner_type == "ORG":
@@ -146,8 +143,6 @@ class CandidateFetcher(DatabaseAccessMixin):
                         ]
                     else:
                         filtered_candidates = list(fetched_candidates)
-                    if "zeeuws" in encoded_entity_name:
-                        print(f"filtered candidates {filtered_candidates}")
 
                     # Ensure all QIDs are included by adding placeholders for missing ones
                     required_qids = qid.split() if qid else []
@@ -334,10 +329,11 @@ class ObjectFetcher(DatabaseAccessMixin):
                         results[entity_id] = objects_data
 
                     self.logger.info(
-                        "Object retrieval for %d entit(y/ies) returned: %s",
+                        "Object retrieval: fetched %d entit(y/ies), %d returned",
                         len(to_fetch),
-                        data,
+                        len(data),
                     )
+                    self.logger.debug("Object retrieval data: %s", data)
                     return results
 
             except Exception:
@@ -419,10 +415,11 @@ class LiteralFetcher(DatabaseAccessMixin):
                         results[entity_id] = literals_data
 
                     self.logger.info(
-                        "Literal retrieval for %d entit(y/ies) returned: %s",
+                        "Literal retrieval: fetched %d entit(y/ies), %d returned",
                         len(to_fetch),
-                        data,
+                        len(data),
                     )
+                    self.logger.debug("Literal retrieval data: %s", data)
                     return results
 
             except Exception:

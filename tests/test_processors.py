@@ -332,3 +332,122 @@ class TestRowBatchProcessor:
         assert processor.object_fetcher == mock_object_fetcher
         assert processor.literal_fetcher == mock_literal_fetcher
         assert processor.fuzzy_retry is True
+
+    @pytest.mark.asyncio
+    async def test_fuzzy_retry_when_no_candidate_name_matches(self, processor):
+        """A misspelled mention gets exact hits with low ed_score: retry fuzzy and fuse both."""
+        processor.fuzzy_retry = True
+        processor.logger = Mock()
+        entities = [Entity(value="Cerro Puludhe", row_index=0, col_index="2")]
+        processor.candidate_fetcher.fetch_candidates_batch = AsyncMock(
+            side_effect=[
+                {"Cerro Puludhe": [{"id": "Q1", "ed_score": 0.4}, {"id": "Q2", "ed_score": 0.3}]},
+                {"Cerro Puludhe": [{"id": "Q9", "ed_score": 0.9}, {"id": "Q2", "ed_score": 0.3}]},
+            ]
+        )
+
+        candidates = await processor._fetch_all_candidates(entities)
+
+        assert processor.candidate_fetcher.fetch_candidates_batch.call_count == 2
+        # Q2 is in both lists, so fusion ranks it first; exact and fuzzy hits are both kept
+        assert [c.id for c in candidates["Cerro Puludhe"]] == ["Q2", "Q1", "Q9"]
+
+    @pytest.mark.asyncio
+    async def test_no_fuzzy_retry_when_a_candidate_name_matches(self, processor):
+        processor.fuzzy_retry = True
+        processor.logger = Mock()
+        entities = [Entity(value="Mella", row_index=0, col_index="2")]
+        processor.candidate_fetcher.fetch_candidates_batch = AsyncMock(
+            return_value={"Mella": [{"id": "Q1", "ed_score": 0.3}, {"id": "Q2", "ed_score": 1.0}]}
+        )
+
+        await processor._fetch_all_candidates(entities)
+
+        assert processor.candidate_fetcher.fetch_candidates_batch.call_count == 1
+
+    def test_fuse_is_reciprocal_rank_fusion(self):
+        fused = RowBatchProcessor._fuse(
+            [[{"id": "A"}, {"id": "B"}, {"id": "C"}], [{"id": "C"}, {"id": "D"}]]
+        )
+        # C is in both lists; B and D tie at rank 2 and keep first-seen order
+        assert [c["id"] for c in fused] == ["C", "A", "B", "D"]
+
+    @pytest.mark.asyncio
+    async def test_column_type_retrieval_requeries_with_dominant_type(self, processor):
+        """Mentions of an untyped column are re-queried with the type most of them share."""
+        processor.column_type_retrieval = True
+        processor.logger = Mock()
+        processor.candidate_fetcher.num_candidates = 3
+        cuba = [{"id": "Q558330", "name": "municipality of Cuba"}]
+        state = [{"id": "Q35657", "name": "state of the United States"}]
+        entities = [
+            Entity(value="Florida", row_index=0, col_index="2"),
+            Entity(value="Mella", row_index=1, col_index="2"),
+            Entity(value="Nuevitas", row_index=2, col_index="2"),
+        ]
+        initial = {
+            "Florida": [{"id": "Q812", "types": state}],
+            "Mella": [{"id": "Q658207", "types": cuba}],
+            "Nuevitas": [{"id": "Q643081", "types": cuba}],
+        }
+        typed = {
+            "Florida": [{"id": "Q643617", "types": cuba}],
+            "Mella": [{"id": "Q658207", "types": cuba}],
+            "Nuevitas": [{"id": "Q643081", "types": cuba}],
+        }
+        processor.candidate_fetcher.fetch_candidates_batch = AsyncMock(side_effect=[initial, typed])
+
+        candidates = await processor._fetch_all_candidates(entities)
+
+        typed_call = processor.candidate_fetcher.fetch_candidates_batch.call_args_list[1].kwargs
+        assert typed_call["types"] == [["Q558330"]] * 3
+        assert {c.id for c in candidates["Florida"]} == {"Q812", "Q643617"}
+        assert [c.id for c in candidates["Mella"]] == ["Q658207"]
+
+    @pytest.mark.asyncio
+    async def test_column_type_retrieval_skips_columns_with_given_types(self, processor):
+        processor.column_type_retrieval = True
+        processor.logger = Mock()
+        cuba = [{"id": "Q558330"}]
+        entities = [
+            Entity(value="Mella", row_index=0, col_index="0"),
+            Entity(value="Nuevitas", row_index=1, col_index="0"),
+        ]
+        processor.candidate_fetcher.fetch_candidates_batch = AsyncMock(
+            return_value={
+                "Mella": [{"id": "Q1", "types": cuba}],
+                "Nuevitas": [{"id": "Q2", "types": cuba}],
+            }
+        )
+
+        await processor._fetch_all_candidates(entities)
+
+        # Column 0 has user-given types (Q5) in the fixture
+        assert processor.candidate_fetcher.fetch_candidates_batch.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_column_type_retrieval_fuses_only_top_of_typed_lists(self, processor):
+        """A noisy inferred type must not push the exact-lookup candidates far down."""
+        processor.column_type_retrieval = True
+        processor.logger = Mock()
+        processor.candidate_fetcher.num_candidates = 30
+        episode = [{"id": "Q21191270", "name": "television series episode"}]
+        entities = [
+            Entity(value="Russia", row_index=0, col_index="2"),
+            Entity(value="Iceland", row_index=1, col_index="2"),
+        ]
+        initial = {
+            "Russia": [{"id": f"R{i}", "types": episode} for i in range(5)] + [{"id": "Q159"}],
+            "Iceland": [{"id": f"I{i}", "types": episode} for i in range(5)],
+        }
+        typed = {
+            "Russia": [{"id": f"E{i}", "types": episode} for i in range(20)],
+            "Iceland": [{"id": f"F{i}", "types": episode} for i in range(20)],
+        }
+        processor.candidate_fetcher.fetch_candidates_batch = AsyncMock(side_effect=[initial, typed])
+
+        candidates = await processor._fetch_all_candidates(entities)
+
+        ids = [c.id for c in candidates["Russia"]]
+        assert "E5" not in ids  # only the top 5 episodes were fused
+        assert ids.index("Q159") < 11

@@ -186,6 +186,10 @@ class RetrievalConfig:
     max_candidates_in_result: int = 5
     http_session_limit: int = 32
     http_session_ssl_verify: bool = False
+    # Retry a mention with fuzzy matching when no exact-lookup candidate has a matching name
+    fuzzy_retry: bool = False
+    # Infer each NE column's dominant types from the first lookup and re-query with them
+    column_type_retrieval: bool = False
 
     def __post_init__(self):
         """Validate and process retrieval configuration."""
@@ -305,6 +309,8 @@ class AlligatorConfig:
         max_candidates_in_result: int = 5,
         http_session_limit: int = 32,
         http_session_ssl_verify: bool = False,
+        fuzzy_retry: bool = False,
+        column_type_retrieval: bool = False,
         # ML configuration
         ranker_model_path: Optional[str] = None,
         reranker_model_path: Optional[str] = None,
@@ -355,6 +361,8 @@ class AlligatorConfig:
             max_candidates_in_result=max_candidates_in_result,
             http_session_limit=http_session_limit,
             http_session_ssl_verify=http_session_ssl_verify,
+            fuzzy_retry=fuzzy_retry,
+            column_type_retrieval=column_type_retrieval,
         )
 
         self.ml = MLConfig(

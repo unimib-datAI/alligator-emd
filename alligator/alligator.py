@@ -61,6 +61,8 @@ class Alligator:
         csv_header: Union[str, int, List[int], None] = "infer",
         http_session_limit: int = 32,
         http_session_ssl_verify: bool = False,
+        fuzzy_retry: bool = False,
+        column_type_retrieval: bool = False,
         **kwargs,
     ) -> None:
         """Initialize Alligator with the new architecture."""
@@ -97,6 +99,8 @@ class Alligator:
             csv_header=csv_header,
             http_session_limit=http_session_limit,
             http_session_ssl_verify=http_session_ssl_verify,
+            fuzzy_retry=fuzzy_retry,
+            column_type_retrieval=column_type_retrieval,
             **kwargs,
         )
 

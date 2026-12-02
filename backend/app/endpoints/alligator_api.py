@@ -61,6 +61,31 @@ class TableUpload(BaseModel):
     model_config = {"json_schema_extra": {"example": IMDB_EXAMPLE}}
 
 
+def run_alligator_and_mark_status(gator_kwargs: dict, processor_id: Optional[str]):
+    """Background task: run Alligator, then mark the table DONE (or FAILED) for polling clients."""
+    from pymongo import MongoClient as _MongoClient
+
+    try:
+        Alligator(**gator_kwargs).run(processor_id=processor_id)
+        fields = {"status": "DONE", "completed_at": datetime.now()}
+        error = None
+    except Exception as e:
+        fields = {"status": "FAILED", "error": str(e), "completed_at": datetime.now()}
+        error = e
+
+    # Open a fresh connection — the request-scoped db is already closed at this point.
+    _client = _MongoClient(os.environ.get("MONGO_URI", "mongodb://gator-mongodb:27017"))
+    try:
+        _client["alligator_backend_db"].tables.update_one(
+            {"dataset_name": gator_kwargs["dataset_name"], "table_name": gator_kwargs["table_name"]},
+            {"$set": fields},
+        )
+    finally:
+        _client.close()
+    if error is not None:
+        raise error
+
+
 # Add helper function to format classification results
 def format_classification(raw_classification: dict, header: list) -> dict:
     ne_types = {"PERSON", "OTHER", "ORGANIZATION", "LOCATION"}
@@ -95,7 +120,7 @@ def add_table(
     background_tasks: BackgroundTasks = None,
     processor_id: Optional[str] = Query(
         None,
-        description="Processor ID to use for annotation (e.g. 'ml-processor', 'llm-processor'). Defaults to the system default.",
+        description="Processor ID to use for annotation (e.g. 'ml-processor', 'llm-processor', 'jev-processor', 'laya-processor'). Defaults to the system default.",
     ),
     db: Database = Depends(get_db),
 ):
@@ -162,35 +187,23 @@ def add_table(
     _processor_id = processor_id
 
     # Trigger background task with classification passed to Alligator
-    def run_alligator_task():
-        gator = Alligator(
-            input_csv=pd.DataFrame(table_upload.data),
-            dataset_name=_dataset_name,
-            table_name=_table_name,
-            max_candidates=3,
-            entity_retrieval_endpoint=os.environ.get("ENTITY_RETRIEVAL_ENDPOINT"),
-            entity_retrieval_token=os.environ.get("ENTITY_RETRIEVAL_TOKEN"),
-            max_workers=8,
-            candidate_retrieval_limit=30,
-            model_path="./alligator/models/default.h5",
-            save_output_to_csv=False,
-            columns_type=classification,
-        )
-        gator.run(processor_id=_processor_id)
-        # Mark the table as fully annotated so polling clients can detect completion.
-        # Open a fresh connection — the request-scoped db is already closed at this point.
-        from pymongo import MongoClient as _MongoClient
-
-        _client = _MongoClient(os.environ.get("MONGO_URI", "mongodb://gator-mongodb:27017"))
-        try:
-            _client["alligator_backend_db"].tables.update_one(
-                {"dataset_name": _dataset_name, "table_name": _table_name},
-                {"$set": {"status": "DONE", "completed_at": datetime.now()}},
-            )
-        finally:
-            _client.close()
-
-    background_tasks.add_task(run_alligator_task)
+    gator_kwargs = dict(
+        input_csv=pd.DataFrame(table_upload.data),
+        dataset_name=_dataset_name,
+        table_name=_table_name,
+        max_candidates=3,
+        entity_retrieval_endpoint=os.environ.get("ENTITY_RETRIEVAL_ENDPOINT"),
+        entity_retrieval_token=os.environ.get("ENTITY_RETRIEVAL_TOKEN"),
+        max_workers=8,
+        candidate_retrieval_limit=30,
+        model_path="./alligator/models/default.h5",
+        save_output_to_csv=False,
+        fuzzy_retry=os.environ.get("ALLIGATOR_FUZZY_RETRY", "1") == "1",
+        column_type_retrieval=os.environ.get("ALLIGATOR_COLUMN_TYPE_RETRIEVAL", "1") == "1",
+        # Only a caller-supplied classification overrides Alligator's own (accurate) classifier
+        target_columns=table_upload.classified_columns or None,
+    )
+    background_tasks.add_task(run_alligator_and_mark_status, gator_kwargs, _processor_id)
 
     return {
         "message": "Table added successfully.",
@@ -224,7 +237,7 @@ def add_table_csv(
     column_classification: Optional[dict] = Depends(parse_json_column_classification),
     processor_id: Optional[str] = Query(
         None,
-        description="Processor ID to use for annotation (e.g. 'ml-processor', 'llm-processor'). Defaults to the system default.",
+        description="Processor ID to use for annotation (e.g. 'ml-processor', 'llm-processor', 'jev-processor', 'laya-processor'). Defaults to the system default.",
     ),
     background_tasks: BackgroundTasks = None,
     db: Database = Depends(get_db),
@@ -293,35 +306,23 @@ def add_table_csv(
     )
 
     # Trigger background task with columns_type passed to Alligator
-    def run_alligator_task():
-        gator = Alligator(
-            input_csv=df,
-            dataset_name=datasetName,
-            table_name=table_name,
-            max_candidates=3,
-            entity_retrieval_endpoint=os.environ.get("ENTITY_RETRIEVAL_ENDPOINT"),
-            entity_retrieval_token=os.environ.get("ENTITY_RETRIEVAL_TOKEN"),
-            max_workers=8,
-            candidate_retrieval_limit=30,
-            model_path="./alligator/models/default.h5",
-            save_output_to_csv=False,
-            columns_type=classification,
-        )
-        gator.run(processor_id=processor_id)
-        # Mark the table as fully annotated so polling clients can detect completion.
-        # Open a fresh connection — the request-scoped db is already closed at this point.
-        from pymongo import MongoClient as _MongoClient
-
-        _client = _MongoClient(os.environ.get("MONGO_URI", "mongodb://gator-mongodb:27017"))
-        try:
-            _client["alligator_backend_db"].tables.update_one(
-                {"dataset_name": datasetName, "table_name": table_name},
-                {"$set": {"status": "DONE", "completed_at": datetime.now()}},
-            )
-        finally:
-            _client.close()
-
-    background_tasks.add_task(run_alligator_task)
+    gator_kwargs = dict(
+        input_csv=df,
+        dataset_name=datasetName,
+        table_name=table_name,
+        max_candidates=3,
+        entity_retrieval_endpoint=os.environ.get("ENTITY_RETRIEVAL_ENDPOINT"),
+        entity_retrieval_token=os.environ.get("ENTITY_RETRIEVAL_TOKEN"),
+        max_workers=8,
+        candidate_retrieval_limit=30,
+        model_path="./alligator/models/default.h5",
+        save_output_to_csv=False,
+        fuzzy_retry=os.environ.get("ALLIGATOR_FUZZY_RETRY", "1") == "1",
+        column_type_retrieval=os.environ.get("ALLIGATOR_COLUMN_TYPE_RETRIEVAL", "1") == "1",
+        # Only a caller-supplied classification overrides Alligator's own (accurate) classifier
+        target_columns=column_classification or None,
+    )
+    background_tasks.add_task(run_alligator_and_mark_status, gator_kwargs, processor_id)
 
     return {
         "message": "CSV table added successfully.",

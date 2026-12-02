@@ -209,7 +209,6 @@ class MLWorker(DatabaseAccessMixin):
         # 4) ML predictions
         features_array = np.array(all_candidates).astype(np.float32)
         ml_scores = model.predict(features_array, batch_size=256)[:, 1]
-        print(f"ml step 4 scores {ml_scores}")
         # 5) Assign scores and prepare updates
         docs_by_id = {doc["_id"]: doc for doc in batch_docs}
         score_map: Dict[Any, Dict[Any, Dict[int, float]]] = {}
